@@ -1,0 +1,27 @@
+{
+  "name": "topotel-gcs-processor",
+  "version": "1.0.0",
+  "description": "GCS-triggered Cloud Function: Gemini multimodal PDF extraction → BigQuery pipeline",
+  "main": "index.js",
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "build":      "echo \"TypeScript build is local-only. GCP uses gcp-inline-index.js directly.\"",
+    "build:ts":   "tsc -p tsconfig.json",
+    "start":      "node dist/index.js",
+    "dev":        "tsx --env-file=../server/.env src/index.ts",
+    "test:local": "tsx --env-file=../server/.env src/test-local.ts"
+  },
+  "dependencies": {
+    "@google-cloud/bigquery":            "^7.0.0",
+    "@google-cloud/storage":             "^7.0.0",
+    "@google-cloud/vertexai":            "^1.0.0",
+    "@google-cloud/functions-framework": "^3.0.0",
+    "google-auth-library":               "^9.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "tsx":         "^4.0.0",
+    "typescript":  "^5.0.0"
+  }
+}

@@ -1,0 +1,26 @@
+node_modules
+dist
+.git
+.env
+.env.*
+server/.env
+server/config
+server/service-account*.json
+# functions/ is the Cloud Function deploy target. We exclude its dev artefacts
+# but explicitly include gcp-inline-index.js so the city-extractor Cloud Run
+# Job (jobs/city-extractor/) can import { extractOne, checkMetadataExists }
+# from it within the shared Express image.
+functions/dist
+functions/src
+functions/node_modules
+functions/package.json
+functions/package-lock.json
+functions/tsconfig.json
+functions/plan-extraction-instructions.md
+test-results
+tests
+playwright.config.ts
+*.log
+.DS_Store
+.vscode
+.cursor

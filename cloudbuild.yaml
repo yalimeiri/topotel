@@ -1,0 +1,142 @@
+steps:
+  # Build the Docker image
+  - name: 'gcr.io/cloud-builders/docker'
+    args:
+      - 'build'
+      - '--build-arg=VITE_MAPBOX_TOKEN=${_VITE_MAPBOX_TOKEN}'
+      - '--build-arg=VITE_MAPBOX_STYLE=${_VITE_MAPBOX_STYLE}'
+      - '--build-arg=VITE_AI_FILTERS_MODE=${_VITE_AI_FILTERS_MODE}'
+      - '--build-arg=VITE_FIREBASE_API_KEY=${_VITE_FIREBASE_API_KEY}'
+      - '--build-arg=VITE_FIREBASE_AUTH_DOMAIN=${_VITE_FIREBASE_AUTH_DOMAIN}'
+      - '--build-arg=VITE_FIREBASE_PROJECT_ID=${_VITE_FIREBASE_PROJECT_ID}'
+      - '--build-arg=VITE_FIREBASE_STORAGE_BUCKET=${_VITE_FIREBASE_STORAGE_BUCKET}'
+      - '--build-arg=VITE_FIREBASE_MESSAGING_SENDER_ID=${_VITE_FIREBASE_MESSAGING_SENDER_ID}'
+      - '--build-arg=VITE_FIREBASE_APP_ID=${_VITE_FIREBASE_APP_ID}'
+      - '-t'
+      - '${_REGION}-docker.pkg.dev/$PROJECT_ID/topotel/topotel:${BUILD_ID}'
+      - '-t'
+      - '${_REGION}-docker.pkg.dev/$PROJECT_ID/topotel/topotel:latest'
+      - '.'
+
+  # Push to Artifact Registry
+  - name: 'gcr.io/cloud-builders/docker'
+    args:
+      - 'push'
+      - '--all-tags'
+      - '${_REGION}-docker.pkg.dev/$PROJECT_ID/topotel/topotel'
+
+  # Deploy Cloud Run service (Express API + SPA)
+  - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
+    entrypoint: gcloud
+    args:
+      - 'run'
+      - 'deploy'
+      - 'topotel'
+      - '--image=${_REGION}-docker.pkg.dev/$PROJECT_ID/topotel/topotel:${BUILD_ID}'
+      - '--region=${_REGION}'
+      - '--platform=managed'
+      - '--allow-unauthenticated'
+      - '--memory=1Gi'
+      - '--cpu=1'
+      - '--min-instances=0'
+      - '--max-instances=3'
+      - '--set-env-vars=GCP_PROJECT_ID=$PROJECT_ID,GCS_BUCKET_NAME=topotel-plans,BQ_DATASET_ID=plans_dataset,BQ_LOCATION=me-west1,VERTEX_LOCATION=us-central1,GEMINI_MODEL=gemini-2.5-flash,CLOUD_TASKS_QUEUE=${_CLOUD_TASKS_QUEUE},CLOUD_TASKS_LOCATION=${_CLOUD_TASKS_LOCATION},SCRAPER_SERVICE_URL=${_SCRAPER_SERVICE_URL},SCRAPER_INVOKER_SA=${_SCRAPER_INVOKER_SA},CLOUD_RUN_JOBS_LOCATION=${_REGION},CITY_ORCHESTRATOR_JOB_NAME=city-orchestrator,CITY_EXTRACTOR_JOB_NAME=city-extractor,GOOGLE_PLACES_API_KEY=${_GOOGLE_PLACES_API_KEY},GOOGLE_GEOCODING_API_KEY=${_GOOGLE_GEOCODING_API_KEY},GOVMAP_API_TOKEN=${_GOVMAP_API_TOKEN},ENABLE_GOVMAP_LAYERS=${_ENABLE_GOVMAP_LAYERS}'
+      - '--update-secrets=ADMIN_TOKEN=ADMIN_TOKEN:latest'
+
+  # Deploy / update the city-orchestrator Cloud Run Job. Reuses the same image
+  # but overrides the entrypoint to run the orchestrator script.
+  # See jobs/city-orchestrator/index.js. The job exits as soon as it has
+  # fanned out per-plan tasks to the existing plans-refresh Cloud Tasks queue.
+  - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
+    entrypoint: gcloud
+    args:
+      - 'run'
+      - 'jobs'
+      - 'deploy'
+      - 'city-orchestrator'
+      - '--image=${_REGION}-docker.pkg.dev/$PROJECT_ID/topotel/topotel:${BUILD_ID}'
+      - '--region=${_REGION}'
+      - '--memory=512Mi'
+      - '--cpu=1'
+      - '--max-retries=1'
+      - '--task-timeout=3600'
+      - '--command=node'
+      - '--args=jobs/city-orchestrator/index.js'
+      - '--set-env-vars=GCP_PROJECT_ID=$PROJECT_ID,GCS_BUCKET_NAME=topotel-plans,BQ_DATASET_ID=plans_dataset,BQ_LOCATION=me-west1,CLOUD_TASKS_QUEUE=${_CLOUD_TASKS_QUEUE},CLOUD_TASKS_LOCATION=${_CLOUD_TASKS_LOCATION},SCRAPER_SERVICE_URL=${_SCRAPER_SERVICE_URL},SCRAPER_INVOKER_SA=${_SCRAPER_INVOKER_SA}'
+
+  # Deploy / update the city-extractor Cloud Run Job. Imports extractOne from
+  # functions/gcp-inline-index.js (whitelisted in .dockerignore + COPY'd in
+  # Dockerfile). Larger memory because Gemini multimodal calls hold PDFs
+  # in-process. Long task-timeout — a city of 10k plans at 4-way concurrency
+  # at ~10s/extraction is ~7h; bump --task-timeout if you ever exceed 24h.
+  - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
+    entrypoint: gcloud
+    args:
+      - 'run'
+      - 'jobs'
+      - 'deploy'
+      - 'city-extractor'
+      - '--image=${_REGION}-docker.pkg.dev/$PROJECT_ID/topotel/topotel:${BUILD_ID}'
+      - '--region=${_REGION}'
+      - '--memory=2Gi'
+      - '--cpu=2'
+      - '--max-retries=1'
+      - '--task-timeout=86400'
+      - '--command=node'
+      - '--args=jobs/city-extractor/index.js'
+      - '--set-env-vars=GCP_PROJECT_ID=$PROJECT_ID,GCS_BUCKET_NAME=topotel-plans,BQ_DATASET_ID=plans_dataset,BQ_LOCATION=me-west1,VERTEX_LOCATION=us-central1,GEMINI_MODEL=gemini-2.5-flash'
+
+substitutions:
+  _REGION: me-west1
+  _VITE_MAPBOX_TOKEN: ''
+  _VITE_MAPBOX_STYLE: ''
+  _VITE_AI_FILTERS_MODE: 'true'
+  _VITE_FIREBASE_API_KEY: ''
+  _VITE_FIREBASE_AUTH_DOMAIN: ''
+  _VITE_FIREBASE_PROJECT_ID: ''
+  _VITE_FIREBASE_STORAGE_BUCKET: ''
+  _VITE_FIREBASE_MESSAGING_SENDER_ID: ''
+  _VITE_FIREBASE_APP_ID: ''
+  _CLOUD_TASKS_QUEUE: 'plans-refresh'
+  # Cloud Tasks does not support me-west1 (Tel Aviv) yet; the closest supported
+  # region is me-central1 (Doha). Verified via `gcloud tasks locations list`.
+  _CLOUD_TASKS_LOCATION: 'me-central1'
+  _SCRAPER_SERVICE_URL: ''
+  _SCRAPER_INVOKER_SA: ''
+  _GOOGLE_PLACES_API_KEY: ''
+  _GOOGLE_GEOCODING_API_KEY: ''
+  _GOVMAP_API_TOKEN: ''
+  _ENABLE_GOVMAP_LAYERS: 'true'
+
+# ─── One-time manual setup (NOT automated by this cloudbuild) ────────────────
+#
+# 1. BigQuery DDL — create the three admin tables once per project:
+#      bq query --use_legacy_sql=false --location=me-west1 < server/sql/admin_telemetry.sql
+#
+# 2. Bump the plans-refresh queue concurrency for bulk-scrape throughput.
+#    Default was tuned for sporadic per-plan refreshes; for city-scale fan-out
+#    we want higher in-flight parallelism without overwhelming the scraper:
+#      gcloud tasks queues update plans-refresh \
+#        --location=${_CLOUD_TASKS_LOCATION} \
+#        --max-dispatches-per-second=5 \
+#        --max-concurrent-dispatches=20
+#
+# 3. ADMIN_TOKEN — create the secret once, then rotate at will. The Cloud Run
+#    service mounts it via --update-secrets above:
+#      printf "%s" "$(openssl rand -hex 24)" | \
+#        gcloud secrets create ADMIN_TOKEN --data-file=- --replication-policy=automatic
+#      gcloud secrets add-iam-policy-binding ADMIN_TOKEN \
+#        --member=serviceAccount:<topotel-cloud-run-SA> \
+#        --role=roles/secretmanager.secretAccessor
+#
+# 4. The Cloud Run service's runtime SA needs run.developer on both Jobs so it
+#    can launch them via jobDispatcher.js:
+#      for J in city-orchestrator city-extractor; do
+#        gcloud run jobs add-iam-policy-binding "$J" \
+#          --region=${_REGION} \
+#          --member=serviceAccount:<topotel-cloud-run-SA> \
+#          --role=roles/run.developer
+#      done
+
+options:
+  logging: CLOUD_LOGGING_ONLY
